@@ -362,15 +362,21 @@ fn count_sql(event: rusqlite::trace::TraceEvent<'_>) {
 }
 
 /// Runs `f` and returns how many statements it ran and rows it read.
-fn sql_counts<T>(store: &Store, f: impl FnOnce(&Store) -> T) -> (T, usize, usize) {
-    use rusqlite::trace::TraceEventCodes;
+fn sql_counts<T>(store: &mut Store, f: impl FnOnce(&Store) -> T) -> (T, usize, usize) {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
     SQL_COUNTS.with(|counts| counts.set((0, 0)));
-    store.conn.trace_v2(
-        TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_ROW,
-        Some(count_sql),
-    );
-    let value = f(store);
-    store.conn.trace_v2(TraceEventCodes::empty(), None);
+    store
+        .conn
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_ROW,
+            Some(count_sql),
+        )
+        .unwrap();
+    let value = f(&*store);
+    store
+        .conn
+        .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+        .unwrap();
     let (statements, rows) = SQL_COUNTS.with(|counts| counts.get());
     (value, statements, rows)
 }
@@ -433,7 +439,7 @@ fn scheduling_reads_only_unfinished_jobs_and_their_dependencies() {
         )
         .unwrap();
 
-    let (jobs, statements, rows) = sql_counts(&store, |s| s.list_unfinished_jobs().unwrap());
+    let (jobs, statements, rows) = sql_counts(&mut store, |s| s.list_unfinished_jobs().unwrap());
     let ids: Vec<JobId> = jobs.iter().map(|j| j.id).collect();
     assert_eq!(
         ids,
@@ -463,13 +469,14 @@ fn scheduling_reads_only_unfinished_jobs_and_their_dependencies() {
     );
 
     // Listing every job also takes four queries, not some per job.
-    let (all, statements, _) = sql_counts(&store, |s| s.list_jobs(&JobFilter::all()).unwrap());
+    let (all, statements, _) = sql_counts(&mut store, |s| s.list_jobs(&JobFilter::all()).unwrap());
     assert_eq!(all.len(), 2006);
     assert_eq!(statements, 4);
 
     // The brief list: the same jobs without commands and environments,
     // and no query of the environment table.
-    let (brief, statements, _) = sql_counts(&store, |s| s.list_unfinished_jobs_brief().unwrap());
+    let (brief, statements, _) =
+        sql_counts(&mut store, |s| s.list_unfinished_jobs_brief().unwrap());
     assert_eq!(statements, 3);
     assert_eq!(brief.len(), jobs.len());
     for (brief, full) in brief.iter().zip(&jobs) {
